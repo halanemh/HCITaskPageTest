@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<title>Text entry task</title>
+<style>
+:root{color-scheme:light dark;--bg:#fafaf7;--fg:#1d2227;--mut:#5c6670;--line:#c9ced3;--acc:#1b5e7a;--pane:#eef1f3}
+@media(prefers-color-scheme:dark){:root{--bg:#171a1d;--fg:#e8eaec;--mut:#9aa3ab;--line:#3a4148;--acc:#6bb5d3;--pane:#22272b}}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+#app{min-height:100%;padding:14px;max-width:640px;margin:auto}
+h1{font-size:1.25rem;margin:.2em 0 .6em}h2{font-size:1rem;margin:1.2em 0 .4em}
+label{display:block;font-size:.85rem;color:var(--mut);margin-top:.6em}
+input,select,textarea{width:100%;font:inherit;padding:9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+.chk{display:flex;gap:8px;align-items:flex-start;margin:.4em 0;font-size:.9rem;color:var(--fg)}.chk input{width:auto;margin-top:4px}
+button{font:inherit;padding:12px 18px;border:0;border-radius:6px;background:var(--acc);color:#fff;font-weight:600;width:100%;margin-top:12px}
+@media(prefers-color-scheme:dark){button{color:#10181d}}
+button.sec{background:transparent;color:var(--fg);border:1px solid var(--line)}
+.msg{font-size:.85rem;color:var(--mut)}.bad{color:#b3261e}
+#trial{display:flex;flex-direction:column;height:100dvh;padding:10px;max-width:640px;margin:auto;gap:8px}
+#hint{font-size:.9rem;color:var(--mut);min-height:3.2em}
+#target{flex:0 0 34%;overflow-y:auto;padding:10px;background:var(--pane);border-radius:6px;font-size:1.2rem;line-height:1.5}
+#resp{flex:1;font-size:1.2rem;line-height:1.5;resize:none}
+#trial button{margin:0}
+details{margin-top:1.4em;font-size:.9rem}
+table{border-collapse:collapse;font-size:.8rem;width:100%}td,th{border-bottom:1px solid var(--line);padding:4px 6px;text-align:right;white-space:nowrap}th:first-child,td:first-child{text-align:left}
+</style></head><body><div id="app"></div>
+<script>
+"use strict";
+/* ---------- constants & passage bank (DRAFT: freeze after pilot) ---------- */
+const CAP=180000, KEY='tapdict_session_v1';
+const ORDERS={1:'ABDC',2:'BCAD',3:'CDBA',4:'DACB'};
+const COND={A:{m:'tap',l:'short'},B:{m:'tap',l:'long'},C:{m:'dictation',l:'short'},D:{m:'dictation',l:'long'}};
+const NAME={A:'tap typing, short',B:'tap typing, long',C:'dictation, short',D:'dictation, long'};
+// MAIN[length][pair] = [Set1 passage, Set2 passage]
+const MAIN={
+short:[
+["the bus was late again so we waited under the roof and watched the rain","the train was early today so she hurried along the platform and waved to them"],
+["my brother cooked soup for dinner and left the big pot on the stove again","my sister baked bread for lunch and left the hot tray on the counter again"]],
+long:[
+["early in the morning we packed a small bag with sandwiches and water and walked to the river behind the school the path was muddy after the rain but the air felt fresh and the birds sang very loudly today","late in the day we took a large bag with towels and snacks and drove to the lake beyond the farm the road was bumpy after the storm but the sky looked clear and the frogs croaked very loudly today"],
+["the old library on our street opens very early and closes very late every weekday inside there are long wooden tables and soft green chairs where people read quietly for hours my mother often takes a thick novel and stays","the new bakery near our school opens very early and closes very late every weekend inside there are tall metal shelves and warm lamps where many customers wait patiently for bread my father often buys a fresh loaf and stays"]]};
+const PRAC={
+A:"the dog ran down the hill and jumped into the cold lake while children laughed",
+C:"a small bird landed on the fence and sang a cheerful song before it flew",
+B:"the market in our town is busy on warm afternoons many families walk slowly between the busy stalls to buy fresh fruit and bread while musicians play lively songs near the fountain and children chase pigeons across the whole square",
+D:"our teacher asked us to build a small bridge from paper and tape for the science fair we worked in pairs and tested many shapes until one design held a heavy book without bending everyone cheered when it stayed up"};
+const RES={
+short:["the farmer opened the barn door and carried fresh milk to the kitchen before sunrise","we found a map in the attic and spent the evening guessing where it led"],
+long:["after the long cold winter the garden slowly came back to life green shoots pushed through the dark soil and tiny white flowers opened beside the path my grandfather checked every plant each early morning and smiled at the buds","last summer our family drove across the country to visit my aunt we stopped at small towns along the way and ate pancakes at roadside diners the trip took many days and my cousins and my brother counted every barn"]};
+const FAULTS=['application crash','missing or corrupted timing','missing or corrupted final text','missing or corrupted review-edit log','speech-service or network failure (error message or diagnostic)'];
+const FREQ=['never','rarely','monthly','weekly','daily'];
+const QUEST=[['age','Age (years)',null],['hand','Preferred hand',['right','left','either']],['os','Usual phone OS',['Android','iOS','other']],['typefreq','Typing frequency',FREQ],['dictfreq','Dictation frequency',FREQ],['eng','English familiarity (1 basic - 5 native-like)',['1','2','3','4','5']]];
+const CHECK=['Auto-correction off','Predictive suggestions off','Glide typing off','No external keyboard; copy/paste not used','Microphone works; stop control identified','Settings and version screenshots saved','Consent given (withdrawal, screen recording without audio, commercial speech service)'];
+
+/* ---------- helpers ---------- */
+const $=id=>document.getElementById(id),app=$('app');
+const norm=s=>s.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu,'').replace(/\s+/g,' ').trim();
+const normSpan=s=>s.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu,'').replace(/\s+/g,' ');
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function rng(str){let h=2166136261;for(const c of str){h^=c.charCodeAt(0);h=Math.imul(h,16777619)}let a=h>>>0;return()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function shuffle(arr,seed){const r=rng(seed),a=[...arr];for(let i=a.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
+function lev(a,b){let p=Array.from({length:b.length+1},(_,i)=>i);for(let i=1;i<=a.length;i++){const c=[i];for(let j=1;j<=b.length;j++)c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=c}return p[b.length]}
+function diff(a,b){const m=Math.min(a.length,b.length);let p=0;while(p<m&&a[p]===b[p])p++;let s=0;while(s<m-p&&a[a.length-1-s]===b[b.length-1-s])s++;return{pos:p,removed:a.slice(p,a.length-s),inserted:b.slice(p,b.length-s)}}
+function metrics(a){const P=norm(a.target),T=norm(a.finalText||''),t=a.elapsed_s;
+ const D=lev(P,T),C=Math.max(P.length,T.length)-D;
+ const IF=(a.reviewLog||[]).filter(e=>e.counted).reduce((n,e)=>n+normSpan(e.removed).length,0),den=C+D+IF;
+ return{P_len:P.length,T_len:T.length,wpm:T.length&&t>0?60*T.length/(5*t):0,C,INF:D,IF,corrected_pct:den?100*IF/den:0,uncorrected_pct:den?100*D/den:0}}
+function save(){if(S&&S.meta&&S.meta.test)return;try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+function dl(name,text,mime){const u=URL.createObjectURL(new Blob([text],{type:mime}));const a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),2000)}
+function checkBank(){const o=[],seen=new Set(),L={short:15,long:40},wc=s=>s.split(' ').length,ml=s=>s.replace(/ /g,'').length/wc(s),l7=s=>s.split(' ').filter(w=>w.length>=7).length;
+ const all=[];
+ for(const l of['short','long']){MAIN[l].forEach((p,k)=>{all.push(...p);if(Math.abs(ml(p[0])-ml(p[1]))>.5)o.push(`${l} pair ${k+1}: mean word length differs by ${Math.abs(ml(p[0])-ml(p[1])).toFixed(2)}`);if(Math.abs(l7(p[0])-l7(p[1]))>1)o.push(`${l} pair ${k+1}: long-word counts ${l7(p[0])} vs ${l7(p[1])}`);p.forEach((s,i)=>{if(wc(s)!==L[l])o.push(`${l} pair ${k+1} set ${i+1}: ${wc(s)} words`)})});
+  RES[l].forEach((s,i)=>{all.push(s);if(wc(s)!==L[l])o.push(`reserve ${l} ${i+1}: ${wc(s)} words`)})}
+ Object.entries(PRAC).forEach(([c,s])=>{all.push(s);if(wc(s)!==L[COND[c].l])o.push(`practice ${c}: ${wc(s)} words`)});
+ all.forEach(s=>{if(!/^[a-z]+( [a-z]+)*$/.test(s))o.push('non a-z text: '+s.slice(0,25));if(seen.has(s))o.push('duplicate: '+s.slice(0,25));seen.add(s)});
+ return o}
+
+/* ---------- state ---------- */
+let S=null,run=null; // S persisted; run = live trial (DOM refs, timer)
+function newSession(meta){S={meta,queue:buildQueue(meta),i:0,attempts:[],pending:[],missing:[],usedRes:[],n:0,cur:null,last:null};save()}
+function buildQueue(m){if(m.test)return[{type:'trial',kind:'test',cond:'A',passage:{id:'TEST-A',text:PRAC.A}},{type:'trial',kind:'test',cond:'C',passage:{id:'TEST-C',text:PRAC.C}}];
+ const ord=ORDERS[m.order],q=[];
+ for(const c of ord)q.push({type:'trial',kind:'practice',cond:c,passage:{id:'PRAC-'+c,text:PRAC[c]}});
+ q.push({type:'info',title:'Practice complete',text:'Experimenter: answer questions now. No coaching once measured trials begin.'});
+ [...ord].forEach((c,bi)=>{const{m:meth,l}=COND[c],set=(m.assignment==1)===(meth==='tap')?1:2;
+  const ps=shuffle(MAIN[l].map((p,k)=>({id:`M-${l[0].toUpperCase()}${k+1}-S${set}`,text:p[set-1]})),m.participant+'|'+c);
+  ps.forEach((p,k)=>q.push({type:'trial',kind:'main',cond:c,block:bi+1,trial:k+1,slot:c+(k+1),passage:p}));
+  q.push({type:'rest',block:bi+1})});
+ return q}
+
+/* ---------- screens ---------- */
+function setup(){
+ const bad=checkBank();
+ app.innerHTML=`<h1>Session setup (experimenter)</h1>
+ <div class="msg ${bad.length?'bad':''}">Passage bank: ${bad.length?esc(bad.join('; ')):'checks passed (16 passages, pairs matched)'}</div>
+ <label>Participant code</label><input id="pid" placeholder="P01" autocomplete="off">
+ <label>Block order (1-4)</label><select id="ord">${[1,2,3,4].map(o=>`<option>${o}</option>`)}</select>
+ <label>Passage assignment (1-2)</label><select id="asg"><option>1</option><option>2</option></select>
+ <div class="msg" id="seedmsg"></div>
+ <h2>Participant questionnaire</h2>${QUEST.map(([k,t,o])=>`<label>${t}</label>${o?`<select id="q_${k}"><option value="">-</option>${o.map(x=>`<option>${x}</option>`)}</select>`:`<input id="q_${k}" type="number" inputmode="numeric" min="18" max="120" step="1">`}`).join('')}
+ <h2>Pre-session checklist</h2>${CHECK.map((t,i)=>`<div class="chk"><input type="checkbox" id="c${i}"><span>${t}</span></div>`).join('')}
+ <div class="msg bad" id="err"></div><div style="display:flex;gap:10px"><button id="go">Begin practice</button><button class="sec" id="tst">Test run</button></div>
+ <details><summary>Resume or stored data</summary><button class="sec" id="exp0">Download stored data</button></details>`;
+ const sync=()=>{const n=parseInt(($('pid').value.match(/\d+/)||[0])[0]);if(!n)return;const o=(n-1)%4,k=Math.floor((n-1)/4)%3;
+  const maj=[1,2,1,2][o];$('ord').value=o+1;$('asg').value=k<2?maj:3-maj};
+ $('pid').oninput=sync;
+ $('tst').onclick=()=>{if(!confirm('Test run: one short tap trial, then one short dictation trial. Nothing is saved to the session store. Start?'))return;
+  newSession({participant:'TEST',order:0,assignment:0,test:true,page_started:new Date().toISOString(),user_agent:navigator.userAgent,screen:`${screen.width}x${screen.height}@${devicePixelRatio}`});step()};
+ $('exp0').onclick=()=>{try{S=JSON.parse(localStorage.getItem(KEY));exportAll()}catch(e){alert('Nothing stored')}};
+ $('go').onclick=()=>{const miss=QUEST.some(([k])=>!$('q_'+k).value)||CHECK.some((_,i)=>!$('c'+i).checked)||!$('pid').value.trim();
+  if(miss){$('err').textContent='Complete every field and checklist item.';return}
+  if(!(+$('q_age').value>=18)){$('err').textContent='Age must be a number, 18 or over.';return}
+  if(!confirm('Starting replaces any stored session. Continue?'))return;
+  const meta={participant:$('pid').value.trim(),order:+$('ord').value,assignment:+$('asg').value,seedNote:'passage order seed = participant|condition',
+   questionnaire:Object.fromEntries(QUEST.map(([k])=>[k,$('q_'+k).value])),
+   page_started:new Date().toISOString(),user_agent:navigator.userAgent,screen:`${screen.width}x${screen.height}@${devicePixelRatio}`};
+  newSession(meta);step()}}
+
+function step(){const s=S.queue[S.i];if(!s)return done();
+ if(s.type==='trial')return trial(s);
+ if(s.type==='info')return info(s.title,s.text,()=>{S.i++;save();step()});
+ if(s.type==='rest')return rest(s)}
+function info(t,x,f,extra=''){app.innerHTML=`<h1>${t}</h1><p>${x}</p>${extra}<button id="nx">Continue</button>`;$('nx').onclick=f}
+function rest(s){
+ info(`Block ${s.block} of 4 finished`,'Short rest. '+(S.pending.length?'<b>Experimenter:</b> technical make-up attempts follow.':''),()=>{
+  const add=[];
+  S.pending.forEach(a=>{const l=COND[a.cond].l,k=RES[l].findIndex((_,i)=>!S.usedRes.includes(l+i));
+   if(k<0){S.missing.push({slot:a.slot,reason:'reserves exhausted'});return}
+   S.usedRes.push(l+k);add.push({type:'trial',kind:'replacement',cond:a.cond,block:a.block,slot:a.slot,replaces:a.id,passage:{id:`R-${l[0].toUpperCase()}${k+1}`,text:RES[l][k]}})});
+  S.pending=[];S.queue.splice(S.i+1,0,...add);S.i++;save();step()},
+ `<button class="sec" id="bk">Download backup</button>`);
+ $('bk').onclick=exportAll}
+function doneTest(){const rows=S.attempts.map(a=>({a,m:metrics(a)}));
+ app.innerHTML=`<h1>Test run complete</h1><p class="msg">Nothing was added to the session store. Check that each line looks right.</p>`+rows.map(({a,m})=>`<p><b>${a.method==='tap'?'Tap typing':'Dictation'}</b>: ${a.elapsed_s.toFixed(1)} s${a.timeout?' (timeout)':''}, ${m.wpm.toFixed(1)} WPM, ${m.corrected_pct.toFixed(1)}% corrected, ${m.uncorrected_pct.toFixed(1)}% uncorrected<br><span class="msg">Review reached at ${a.t_review_s==null?'n/a':a.t_review_s.toFixed(1)+' s'}; review edits logged: ${a.reviewLog.length} (counted toward IF: ${a.reviewLog.filter(e=>e.counted).length}); blocked or other deviations: ${a.deviations.length}</span></p>`).join('')+`<button id="e1">Download test data</button><button class="sec" id="e2">Back to setup</button>`;
+ $('e1').onclick=exportAll;$('e2').onclick=()=>{S=null;setup()}}
+function statsHtml(list){
+ const f=(x,d=1)=>x.toFixed(d),rows=list.map(a=>({a,m:metrics(a)}));
+ const body=rows.map(({a,m})=>`<tr><td>${a.slot}${a.kind==='replacement'?' (repl.)':''}</td><td>${a.cond}</td><td>${f(a.elapsed_s)}${a.timeout?' TO':''}</td><td>${f(m.wpm)}</td><td>${f(m.corrected_pct)}</td><td>${f(m.uncorrected_pct)}</td><td>${a.reviewLog.length}</td><td>${a.deviations.length}</td><td>${a.status==='valid'?'ok':'fault'}</td></tr>`).join('');
+ const means=['A','B','C','D'].map(c=>{const r=rows.filter(x=>x.a.cond===c&&x.a.status==='valid');if(!r.length)return`<tr><td>${c} ${NAME[c]}</td><td colspan="4">no valid trials</td></tr>`;
+  const mn=k=>r.reduce((n,x)=>n+x.m[k],0)/r.length;return`<tr><td>${c} ${NAME[c]}</td><td>${r.length}</td><td>${f(mn('wpm'))}</td><td>${f(mn('corrected_pct'))}</td><td>${f(mn('uncorrected_pct'))}</td></tr>`}).join('');
+ return`<h2>Condition means (valid trials)</h2><div style="overflow-x:auto"><table><tr><th>Condition</th><th>n</th><th>WPM</th><th>Corr %</th><th>Uncorr %</th></tr>${means}</table></div>
+ <h2>Per trial</h2><div style="overflow-x:auto"><table><tr><th>Slot</th><th>Cond</th><th>Time s</th><th>WPM</th><th>Corr %</th><th>Uncorr %</th><th>Edits</th><th>Dev.</th><th>Status</th></tr>${body}</table></div>
+ <p class="msg">TO = timed out. Edits = review edits logged. Dev. = blocked or other deviations. Corr % is a correction-burden measure, not recognition accuracy.</p>`}
+function done(){if(S.meta.test)return doneTest();app.innerHTML=`<h1>Session complete</h1><p>Thank you. Experimenter: download the data, then debrief the participant.</p>
+ <p class="msg">${S.missing.length?'Missing slots: '+S.missing.map(m=>m.slot+' ('+m.reason+')').join(', '):'No missing slots.'}</p>
+ ${statsHtml(S.attempts.filter(a=>a.kind==='main'||a.kind==='replacement'))}<button id="e1">Download JSON + CSV</button><button class="sec" id="e2">New session</button>`;
+ $('e1').onclick=exportAll;$('e2').onclick=()=>{if(confirm('Data stays in this browser until replaced. Download first. Continue?')){S=null;setup()}}}
+
+/* ---------- trial ---------- */
+function hint(ph){const d=run.step.cond&&COND[run.step.cond].m==='dictation';
+ return ph==='ready'?'Tap Start when ready. The passage appears when you tap.':ph==='entry'?(d?'Tap the keyboard microphone, speak the passage, stop the microphone, and wait for the text to settle. Do not restart dictation. Then tap Review.':'Type the whole passage. Deleting is disabled for now, so keep going. Then tap Review.'):'Correct mistakes by touch only. Tap Submit when satisfied.'}
+function trial(st){
+ const m=COND[st.cond].m,lab=st.kind==='practice'?'Practice':st.kind==='test'?'Test run':st.kind==='replacement'?'Extra trial':`Trial ${st.trial} of 2`;
+ run={step:st,phase:'ready',t0:0,a:null,tick:null,prev:''};
+ app.innerHTML=`<div id="trial"><div style="display:flex;justify-content:space-between"><b>${m==='tap'?'Typing':'Dictation'}</b><span class="msg">${lab}</span></div>
+ <div id="hint"></div><div id="target" class="msg">The passage will appear here.</div>
+ <textarea id="resp" style="pointer-events:none" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" data-gramm="false" placeholder="Your text"></textarea>
+ <button id="act">Start</button></div>`;
+ const ta=$('resp'),tapMode=m==='tap';$('hint').textContent=hint('ready');
+ ta.addEventListener('beforeinput',e=>{
+  if(run.phase!=='entry'&&run.phase!=='review'){e.preventDefault();return}
+  if(/^insertFrom(Paste|Drop|Yank)|^deleteByDrag/.test(e.inputType)){e.preventDefault();dev('blocked_'+e.inputType);return}
+  if(run.phase==='entry'&&tapMode&&/^delete/.test(e.inputType)&&e.cancelable){e.preventDefault();dev('blocked_'+e.inputType)}});
+ ta.addEventListener('keydown',e=>{if(run.phase==='entry'&&tapMode&&(e.key==='Backspace'||e.key==='Delete')){e.preventDefault();dev('blocked_key_'+e.key)}});
+ const pin=()=>{if(run.phase==='entry'&&tapMode){const n=ta.value.length;ta.setSelectionRange(n,n)}};
+ ta.addEventListener('select',pin);
+ ta.addEventListener('pointerup',()=>{if(run.phase==='entry'||run.phase==='review'){ta.blur();ta.focus();pin()}});
+ ['paste','drop','copy','cut'].forEach(ev=>ta.addEventListener(ev,e=>{e.preventDefault();dev('blocked_'+ev)}));
+ ta.addEventListener('input',e=>{
+  if(run.phase==='entry'&&tapMode&&!e.isComposing&&ta.value.length<run.prev.length){ta.value=run.prev;ta.setSelectionRange(run.prev.length,run.prev.length);dev('reverted_'+e.inputType);return}
+  const v=ta.value,d=diff(run.prev,v);run.prev=v;if(S.cur)S.cur.text=v;
+  if(run.phase==='review'&&(d.removed||d.inserted))run.a.reviewLog.push({t_ms:Math.round(performance.now()-run.t0),inputType:e.inputType,composing:!!e.isComposing,sel:[ta.selectionStart,ta.selectionEnd],before:v.slice(0,d.pos)+d.removed+v.slice(d.pos+d.inserted.length),after:v,pos:d.pos,removed:d.removed,inserted:d.inserted,counted:d.removed.length>0&&e.inputType!=='insertCompositionText'});
+  save()});
+ $('act').onclick=()=>{run.phase==='ready'?start():run.phase==='entry'?review():finish('submit')}}
+function dev(t){if(run&&run.a)run.a.deviations.push({t_ms:Math.round(performance.now()-run.t0),type:t,phase:run.phase})}
+function start(){const st=run.step,ta=$('resp');
+ run.a={id:`${S.meta.participant}-${++S.n}`,participant:S.meta.participant,order:S.meta.order,assignment:S.meta.assignment,kind:st.kind,slot:st.slot||'',block:st.block||'',trial:st.trial||'',cond:st.cond,method:COND[st.cond].m,length:COND[st.cond].l,passageId:st.passage.id,target:st.passage.text,replaces:st.replaces||'',status:'valid',faultReason:'',faultNote:'',reviewLog:[],deviations:[],initialDraft:'',finalText:'',t_review_s:null,timeout:false,phaseAtEnd:''};
+ S.cur=run.a;S.cur.text='';save();
+ $('target').textContent=st.passage.text;$('target').className='';
+ ta.style.pointerEvents='';ta.focus();run.phase='entry';$('act').textContent='Review';$('hint').textContent=hint('entry');
+ run.t0=performance.now();run.a.started_at=new Date().toISOString();
+ run.tick=setInterval(()=>{if(performance.now()-run.t0>=CAP)finish('timeout')},100);
+ document.onvisibilitychange=()=>dev('visibility_'+document.visibilityState)}
+function review(){const ta=$('resp');run.a.initialDraft=ta.value;run.a.t_review_s=(performance.now()-run.t0)/1000;run.prev=ta.value;
+ run.phase='review';$('act').textContent='Submit';$('hint').textContent=hint('review')}
+function finish(reason){if(run.phase==='done')return;clearInterval(run.tick);const ta=$('resp'),a=run.a,to=reason==='timeout';
+ a.elapsed_s=to?CAP/1000:(performance.now()-run.t0)/1000;a.finalText=ta.value;a.timeout=to;a.phaseAtEnd=run.phase;
+ if(run.phase==='entry')a.initialDraft=ta.value;
+ run.phase='done';ta.style.pointerEvents='none';ta.blur();document.onvisibilitychange=null;
+ S.attempts.push(a);S.cur=null;S.last=a.id;save();between(a)}
+function between(a){
+ app.innerHTML=`<h1>${a.timeout?'Time is up':'Saved'}</h1><p>${a.timeout?'Your text was saved.':'Your response was saved.'}</p>
+ <button id="nx">Next</button>
+ ${a.kind==='practice'||a.kind==='test'?'':`<details><summary>Experimenter: technical fault</summary><label>Reason</label><select id="fr">${FAULTS.map(f=>`<option>${f}</option>`)}</select>
+ <label>Note</label><input id="fn" autocomplete="off"><button class="sec" id="fc">Confirm technical fault</button><div class="msg" id="fm"></div></details>`}`;
+ $('nx').onclick=()=>{S.i++;save();step()};
+ if($('fc'))$('fc').onclick=()=>{a.status='technical_invalid';a.faultReason=$('fr').value;a.faultNote=$('fn').value;
+  if(a.kind==='main')S.pending.push(a);else S.missing.push({slot:a.slot,reason:'replacement failed'});
+  save();$('fc').disabled=true;$('fm').textContent=a.kind==='main'?'Logged. A replacement runs after this block\'s rest.':'Logged. Slot stays missing; no further retry.'}}
+
+/* ---------- export ---------- */
+function exportAll(){const rows=S.attempts.map(a=>({...a,...metrics(a)}));const id=S.meta.participant;
+ dl(`${id}_data.json`,JSON.stringify({meta:S.meta,missing:S.missing,usedReserves:S.usedRes,attempts:rows},null,1),'application/json');
+ const cols=['participant','order','assignment','id','kind','slot','block','trial','cond','method','length','passageId','replaces','status','faultReason','timeout','phaseAtEnd','elapsed_s','t_review_s','wpm','P_len','T_len','C','INF','IF','corrected_pct','uncorrected_pct','initialDraft','finalText','target','started_at'];
+ const q=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+ const csv=[[...cols,'scored','deviations','review_edits'].join(',')].concat(rows.map(r=>[...cols.map(c=>q(r[c])),r.kind!=='practice'&&r.kind!=='test'&&r.status==='valid',r.deviations.length,r.reviewLog.length].join(','))).join('\n');
+ setTimeout(()=>dl(`${id}_data.csv`,csv,'text/csv'),400)}
+
+/* ---------- boot / resume ---------- */
+(function(){let saved=null;try{saved=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+ if(!saved||!saved.queue)return setup();
+ app.innerHTML=`<h1>Stored session found</h1><p>${esc(saved.meta.participant)}: step ${saved.i+1} of ${saved.queue.length}.</p><button id="rs">Resume</button><button class="sec" id="dc">Download data, then start new</button>`;
+ $('rs').onclick=()=>{S=saved;
+  if(S.cur&&S.cur.started_at){const a=S.cur;a.finalText=a.text||'';a.initialDraft=a.finalText;a.elapsed_s=(Date.now()-new Date(a.started_at))/1000;a.status='technical_invalid';a.faultReason='application crash (page reload during trial; auto-flagged)';a.phaseAtEnd='interrupted';
+   S.attempts.push(a);S.cur=null;if(a.kind==='main')S.pending.push(a);else if(a.kind==='replacement')S.missing.push({slot:a.slot,reason:'replacement failed'});S.i++;save()}
+  step()};
+ $('dc').onclick=()=>{S=saved;exportAll();S=null;setup()}})();
+</script></body></html>
